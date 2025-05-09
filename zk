@@ -1,0 +1,377 @@
+#!/bin/sh
+EX_OK=0
+EX_USAGE=1
+EX_ZK_NOT_SET=2
+EX_TMP_NOT_CREATED=3
+EX_TITLE_TOO_LONG=10
+EX_TITLE_EMPTY=11
+EX_TITLE_INVALID=12
+EX_CATEGORY_INVALID=20
+EX_CATEGORY_NOT_FOUND=21
+EX_FILE_NOT_FOUND=30
+EX_FILE_EXISTS=31
+EX_SELF_LINK=40
+EX_LINK_ALREADY_EXISTS=41
+EX_INVALID_FZ_LINK=42
+EX_BOOKMARK_EXISTS=50
+
+if [ -z "$ZK" ]; then
+	echo "Error: ZK env variable not set" >&2
+	exit $EX_ZK_NOT_SET
+fi
+
+NWIDTH=80              # Column width
+RPAD='     '           # Link padding from right (mdcat otherwise breaks stamps)
+NRPAD=${#RPAD}
+LPAD='   '             # Number + ) + Space, i.e. link padding from left
+PAD="${LPAD}${RPAD}"   # Total Padding
+NPAD=${#PAD}
+NTIMESTAMP=10          # YYMMDDhhmm
+NCATEGORY=3            # [0-9][0-9][0-9]
+NFZ=1                  # [a-y] or [A-Z]
+SEP="|"                # e.g. 100|2502032212
+NSEP=${#SEP}
+NTITLE=$(( NWIDTH - NPAD - 1 - NFZ - NCATEGORY - NSEP - NTIMESTAMP ))
+
+# Init block
+BOOKMARKS="$ZK/bookmarks"
+CATEGORIES="$ZK/categories"
+HISTORY="$ZK/history"
+MAINDIR="$ZK/main"
+
+[ -d "$ZK" ] || mkdir -p "$MAINDIR"
+if  [ ! -s "$CATEGORIES" ]; then
+	cat <<-EOF > "$CATEGORIES"
+		100 Applied Science
+		200 Formal Science
+		300 Humanities
+		400 Natural Science
+		500 Fiction
+	EOF
+fi
+[ -f "$HISTORY" ] || : > "$HISTORY"
+[ -f "$BOOKMARKS" ] || : > "$BOOKMARKS"
+
+VIEWER='cat'
+command -v mdcat >/dev/null && VIEWER="mdcat --columns=$NWIDTH"
+
+zk_usage() {
+	cat <<-EOF
+	Usage: zk [-bN] [-B N] [-m N] [-hN] [-H N] [-i KEY] [-v ARG] [-z ARG] [-Z] [-c] [-e] [-f]
+
+	Options:
+	  -bN       View bookmarks (N: a, l, 0, -1, -2, or uint)
+	  -B N      View Zettel from bookmarks by index N (N: 0, -1, -2, or uint)
+	  -m N      Bookmark Zettel (by title, stamp, or history index)
+	  -hN       View history (N: a, l, 0, -1, -2, or uint)
+	  -H N      View Zettel from history by index N (N: 0, -1, -2, or uint)
+	  -i KEY    List Zettels: all | category (e.g. 100) | prefix (e.g. foo)
+	  -v ARG    View Zettel by name, title, or special (n, o, 0, -1, -2 or uint)
+	  -z ARG    Create Folgezettel from existing Zettel (by name, index, etc.)
+	  -Z        Create new Zettel
+	  -c        View or add category
+	  -e        Edit mode (for -b, -B, -h, -H, -c, -v, -z, -Z)
+	  -f        (reserved)
+	EOF
+}
+
+zk_template() { # $1: title $2: full stamp
+	whitespace=$(( NWIDTH - ${#1} - ${#2}))
+	cat <<-EOF
+		$1$(printf %${whitespace}s)$2
+		$( printf %${NWIDTH}s | tr " " "=" )
+
+
+	EOF
+}
+
+
+zk_push_to_bookmarks() {
+	title=$(head -n1 "$MAINDIR/$1")
+	bookmarks=$(cat "$BOOKMARKS" 2>/dev/null)
+	case "$bookmarks" in
+	*"$title"*)
+		echo "Error: Bookmark already exists" >&2
+		exit $EX_BOOKMARK_EXISTS
+	;;
+	*)
+		{ [ -n "$bookmarks" ] && printf "%s\n" "$bookmarks";
+			printf "%s\n" "$title"; } > "$BOOKMARKS"
+	;;
+	esac
+}
+
+zk_push_to_history() {
+	last_title=$( tail -n1 "$HISTORY")
+	if [ "${1%%.*}" != "${last_title##*"$SEP"}" ]; then
+		head -qn1 "$MAINDIR/$1" >> "$HISTORY"
+	fi
+}
+
+zk_get_filename() { # View Zettel, last, oldest, newest, named (w or wo .md)
+	case "${1%%.*}" in
+	0|-1|-2)
+		last_title=$(zk_grep_line "$HISTORY" "$1")
+		echo "${last_title##*"$SEP"}.md"
+	;;
+	o|oldest) # shellcheck disable=2012
+		ls "$MAINDIR" | head -n1
+	;;
+	n|newest) # shellcheck disable=2012
+		ls -r "$MAINDIR" | head -n1
+	;;
+	*)
+		if [ "$1" = - ]; then
+			read -r in
+			set "$in"
+		fi
+		for candidate in "${1##*"$SEP"}.md" "${1%%.*}.md"; do
+			if [ -f "$MAINDIR/$candidate" ]; then
+				echo "$candidate"
+				return $EX_OK
+			fi
+		done
+		echo "Error: File not found." >&2
+		return $EX_FILE_NOT_FOUND
+	;;
+	esac
+}
+
+zk_update_links() {
+	filename=$(zk_get_filename "$1") || exit $?
+	link=$(zk_trim_title "$2")
+	file="$MAINDIR/$filename"
+	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
+	trap 'rm -f "$tmp"' EXIT INT HUP TERM
+
+	if link_line=$(grep -nm1 '^Links$' "$file"); then
+		# Link has --- underline and one empty line so +2 to line_no
+		line_no=$(( ${link_line%%:*} + 2 ))
+		# Copy everything before links start
+		head -n "$line_no" "$file" > "$tmp"
+		# Extract links
+		links=$( tail -n +$(( line_no + 1 )) "$file" | cut -c4- )
+		# Check if link exists, add if not
+		case "$links" in
+		*"$link"*)
+			echo "Error: Link already exists." >&2
+			exit $EX_LINK_ALREADY_EXISTS
+		;;
+		*) links="$links
+$link" ;;
+		esac
+		echo "$links" | sed '/^$/d' | nl -w1 -s") " >> "$tmp"
+		mv "$tmp" "$file"
+	else
+		cat >> "$file" <<-EOF
+
+			Links
+			$( printf %$(( NWIDTH - NRPAD ))s | tr ' ' '-' )
+
+			1) $link
+		EOF
+	fi
+}
+
+zk_grep_line() { # $1: file, $2: arg: 0, -1, -2 or uint
+	case "$2" in
+	0)  nl -w1 -s ") " "$1" | tail -n1 ;; # Last entry
+	-1) nl -w1 -s ") " "$1" | tail -n2 | head -n1 ;; # Second to last
+	-2) nl -w1 -s ") " "$1" | tail -n3 | head -n1 ;; # Third to last
+	''|*[!0-9]*)
+		echo "Error: argument must be positive int or 0, -1, -2" >&2
+		exit $EX_USAGE
+	;;
+	*) nl -w1 -s ") " "$1" | grep "$2) " ;; # Grep line no.
+	esac
+}
+
+zk_print_or_edit() { # $1: file, $2: arg: a, l, 0, -1, -2 or uint
+	if [ "$VIEWER" = "${EDITOR:-vi}" ]; then
+		$VIEWER "$1"
+	else
+		case "$2" in
+		a|all) nl -w3 -s ") " "$1" ;;
+		l|last) nl -w3 -s ") " "$1" | tail -n 10 ;;
+		*) zk_grep_line "$1" "$2";;
+		esac
+	fi
+}
+
+zk_prompt_category() {
+	printf "Category number (%d digits): " $NCATEGORY >&2 && read -r num
+	[ -z "$num" ] && exit $EX_CATEGORY_INVALID
+	case $num in
+		[0-9][0-9][0-9]) ;;
+		*)
+			echo "Error: invalid format" >&2
+			exit $EX_CATEGORY_INVALID
+		;;
+	esac
+	echo "$num"
+}
+
+zk_strip_subtitle() { # Remove () at end of title line
+	echo "$1" | sed -E 's/ \(.*\)$//'
+}
+
+zk_trim_title() { # Trim title allowing [1-9]) in front & 5 spaces right
+	full_stamp_regex="[a-yA-Z][0-9]{$NCATEGORY}\|[0-9]{$NTIMESTAMP}$"
+	echo "$1" | sed -nE "s/$PAD($full_stamp_regex)/\1/p"
+}
+
+zk_validate_title() { # $1: title
+		case "$1" in
+		*'|'*)
+			echo "Error: Title cannot contain '|'" >&2
+			exit $EX_TITLE_INVALID
+		;;
+		esac
+		if [ ${#1} -gt $NTITLE ]; then
+			echo "Error: Title must be <= $NTITLE characters" >&2
+			exit $EX_TITLE_TOO_LONG
+		elif [ -z "$1" ]; then
+			echo "Error: Title cannot be empty" >&2
+			exit $EX_TITLE_EMPTY
+		fi
+}
+
+[ $# -eq 0 ] && set -- -eZ
+while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
+	case "$option" in
+	b) # Print/edit bookmarks file
+		zk_print_or_edit "$BOOKMARKS" "$OPTARG"
+	;;
+	B) # Print/edit Zett2l from bookmarks file
+		file=$(zk_grep_line "$BOOKMARKS" "$OPTARG" |
+			zk_get_filename - ) || exit $?
+		zk_push_to_history "$file"
+		$VIEWER "$MAINDIR/$file"
+	;;
+	m) # Add bookmark
+		file=$(zk_get_filename "$OPTARG") || exit $?
+		zk_push_to_bookmarks "$file"
+	;;
+	c) # Print/edit category file
+		if [ "$VIEWER" = "${EDITOR:-vi}" ]; then
+			category_num=$(zk_prompt_category)
+			printf "Category title: " >&2 && read -r title
+			[ -z "$title" ] && exit $EX_TITLE_EMPTY
+			new_categories=$({
+				cat "$CATEGORIES"
+				echo "$category_num $title"
+			} | sort -u )
+			echo "$new_categories" > "$CATEGORIES"
+		else
+			cat "$CATEGORIES"
+		fi
+	;;
+	e) # Edit instead of print
+		VIEWER="${EDITOR:-vi}"
+	;;
+	f)
+		echo "Not implemented"
+	;;
+	h) # Print/edit history file
+		zk_print_or_edit "$HISTORY" "$OPTARG"
+	;;
+	H) # Print/edit Zettel from history file
+		file=$(zk_grep_line "$HISTORY" "$OPTARG" |
+			zk_get_filename - ) || exit $?
+		zk_push_to_history "$file"
+		$VIEWER "$MAINDIR/$file"
+	;;
+	i) # Index Zettels
+		case "$OPTARG" in
+		a|all)
+			head -qn1 "$MAINDIR/"*
+		;;
+		[0-9][0-9][0-9])
+			head -qn1 "$MAINDIR/"* |
+			grep -e "[a-yA-Z]${OPTARG}${SEP}"
+		;;
+		*)
+			head -qn1 "$MAINDIR/"* | grep -ie "^$OPTARG"
+		;;
+		esac
+	;;
+	l) # Link current zettel to named Zettel
+		current_title=$(tail -n1 "$HISTORY")
+		link_file=$(zk_get_filename "$OPTARG")
+		link_title=$(head -n1 "$link_file")
+		if [ "$current_title" = "$link_title" ]; then
+			echo "Error: Won't link a file to itself" 1>&2
+			exit $EX_SELF_LINK
+		fi
+		zk_update_links "$current_title" "$link_title"
+		zk_update_links "$link_title" "$current_title"
+	;;
+	v) # Print/edit Zettel
+		file=$(zk_get_filename "$OPTARG") || exit $?
+		zk_push_to_history "$file"
+		$VIEWER "$MAINDIR/$file"
+	;;
+	z) # Create & print/edit Folgezettel
+		now=$(date +%y%m%d%H%M)
+		fzregex="[A-Y][0-9]{$NCATEGORY}\|"
+		stampregex="[0-9]{$NTIMESTAMP}$"
+		if [ -f "$MAINDIR/$now.md" ]; then
+			echo "Error: $now.md does already exist" >&2
+			exit $EX_FILE_EXISTS
+		fi
+		file=$(zk_get_filename "$OPTARG")
+		title_line=$(head -n1 "$MAINDIR/$file")
+		# Old file stamp update A -> a, B -> b etc.
+		upd_stamp=$(echo "$title_line" |
+			sed -nE "s/.*($fzregex)($stampregex)/\1\2/p" |
+			tr 'A-Y' 'a-y')
+		# Folgezettel gets new stamp
+		new_stamp=$(echo "$title_line" |
+			sed -nE "s/.*($fzregex)$stampregex/\1${now}/p" |
+			tr 'A-Y' 'B-Z')
+		if [ -z "$new_stamp" ]; then
+			echo "Error: $file is not the last Zettel" \
+				"in Folgezettel chain" >&2
+			exit $EX_INVALID_FZ_LINK
+		fi
+		old_title=$(echo "$title_line" |
+			sed -nE "s/(.*)${fzregex}${stampregex}/\1/p" |
+			xargs)
+		# Update or add subtitle
+		printf "Sub-title: " >&2 && read -r subtitle
+		old_title_base=$(zk_strip_subtitle "$old_title")
+		new_title="$old_title_base"
+		[ -n "$subtitle" ] && new_title="$old_title_base ($subtitle)"
+		zk_validate_title "$new_title"
+		# Original title & updated stamp [A-Y] -> [a-y]
+		upd_title=$(zk_template "$old_title" "$upd_stamp" | head -n1)
+		sed -i "1s/.*/${upd_title}/" "$MAINDIR/$file"
+
+		zk_template "$new_title" "$new_stamp" > "$MAINDIR/$now.md"
+		$VIEWER "$MAINDIR/$now.md"
+	;;
+	Z) # Create & print/edit new Zettel
+		now=$(date +%y%m%d%H%M)
+		if [ -f "$MAINDIR/$now.md" ]; then
+			echo "Error: $now.md does already exist" >&2
+			exit $EX_FILE_EXISTS
+		fi
+		printf "Title: " >&2 && read -r title
+		zk_validate_title "$title"
+		cat "$CATEGORIES"
+		category_num=$(zk_prompt_category)
+		if ! grep -q "^$category_num" "$CATEGORIES"; then
+			echo "Error: Category not found." >&2
+			exit $EX_CATEGORY_NOT_FOUND
+		fi
+		zk_template "$title" "A${category_num}${SEP}${now}" \
+			> "$MAINDIR/$now.md"
+		zk_push_to_history "$now.md"
+		$VIEWER "$MAINDIR/$now.md"
+	;;
+	\?)
+		zk_usage >&2
+		exit $EX_USAGE
+	;;
+	esac
+done
