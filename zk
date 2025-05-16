@@ -12,7 +12,6 @@ EX_FILE_NOT_FOUND=30
 EX_FILE_EXISTS=31
 EX_SELF_LINK=40
 EX_LINK_ALREADY_EXISTS=41
-EX_INVALID_FZ_LINK=42
 EX_BOOKMARK_EXISTS=50
 
 if [ -z "$ZK" ]; then
@@ -21,17 +20,16 @@ if [ -z "$ZK" ]; then
 fi
 
 NWIDTH=80              # Column width
-RPAD='     '           # Link padding from right (mdcat otherwise breaks stamps)
-NRPAD=${#RPAD}
-LPAD='   '             # Number + ) + Space, i.e. link padding from left
-PAD="${LPAD}${RPAD}"   # Total Padding
+PAD='      '           # 4 Space + Number + Space, i.e. link padding from left
 NPAD=${#PAD}
 NTIMESTAMP=10          # YYMMDDhhmm
 NCATEGORY=3            # [0-9][0-9][0-9]
-NFZ=1                  # [a-y] or [A-Z]
 SEP="|"                # e.g. 100|2502032212
 NSEP=${#SEP}
-NTITLE=$(( NWIDTH - NPAD - 1 - NFZ - NCATEGORY - NSEP - NTIMESTAMP ))
+NTITLE=$(( NWIDTH - NPAD - 1 - NCATEGORY - NSEP - NTIMESTAMP ))
+
+CATEGORY_REG="[0-9]{$NCATEGORY}\\$SEP"
+STAMP_REG="[0-9]{$NTIMESTAMP}$"
 
 # Init block
 BOOKMARKS="$ZK/bookmarks"
@@ -144,31 +142,26 @@ zk_update_links() {
 	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
 	trap 'rm -f "$tmp"' EXIT INT HUP TERM
 
-	if link_line=$(grep -nm1 '^Links$' "$file"); then
+	if link_line=$(grep -nm1 -E "^[ ]{4}1.*${CATEGORY_REG}${STAMP_REG}" "$file"); then
 		# Link has --- underline and one empty line so +2 to line_no
-		line_no=$(( ${link_line%%:*} + 2 ))
+		line_no=${link_line%%:*}
 		# Copy everything before links start
-		head -n "$line_no" "$file" > "$tmp"
+		head -n $(( line_no - 1 )) "$file" > "$tmp"
 		# Extract links
-		links=$( tail -n +$(( line_no + 1 )) "$file" | cut -c4- )
+		links=$( tail -n +"$line_no" "$file" | cut -c$(( NPAD + 1 ))- )
 		# Check if link exists, add if not
 		case "$links" in
 		*"$link"*)
 			echo "Error: Link already exists." >&2
 			exit $EX_LINK_ALREADY_EXISTS
 		;;
-		*) links="$links
-$link" ;;
 		esac
-		echo "$links" | sed '/^$/d' | nl -w1 -s") " >> "$tmp"
+		printf '%s\n' "$links" "$link" | nl -w5 -s" " >> "$tmp"
 		mv "$tmp" "$file"
 	else
 		cat >> "$file" <<-EOF
 
-			Links
-			$( printf %$(( NWIDTH - NRPAD ))s | tr ' ' '-' )
-
-			1) $link
+			    1 $link
 		EOF
 	fi
 }
@@ -216,8 +209,7 @@ zk_strip_subtitle() { # Remove () at end of title line
 }
 
 zk_trim_title() { # Trim title allowing [1-9]) in front & 5 spaces right
-	full_stamp_regex="[a-yA-Z][0-9]{$NCATEGORY}\|[0-9]{$NTIMESTAMP}$"
-	echo "$1" | sed -nE "s/$PAD($full_stamp_regex)/\1/p"
+	echo "$1" | sed -nE "s/$PAD(${CATEGORY_REG}${STAMP_REG})/\1/p"
 }
 
 zk_validate_title() { # $1: title
@@ -288,7 +280,7 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 		;;
 		[0-9][0-9][0-9])
 			head -qn1 "$MAINDIR/"* |
-			grep -e "[a-yA-Z]${OPTARG}${SEP}"
+			grep -e "${OPTARG}${SEP}"
 		;;
 		*)
 			head -qn1 "$MAINDIR/"* | grep -ie "^$OPTARG"
@@ -313,29 +305,17 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 	;;
 	z) # Create & print/edit Folgezettel
 		now=$(date +%y%m%d%H%M)
-		fzregex="[A-Y][0-9]{$NCATEGORY}\|"
-		stampregex="[0-9]{$NTIMESTAMP}$"
 		if [ -f "$MAINDIR/$now.md" ]; then
 			echo "Error: $now.md does already exist" >&2
 			exit $EX_FILE_EXISTS
 		fi
 		file=$(zk_get_filename "$OPTARG")
 		title_line=$(head -n1 "$MAINDIR/$file")
-		# Old file stamp update A -> a, B -> b etc.
-		upd_stamp=$(echo "$title_line" |
-			sed -nE "s/.*($fzregex)($stampregex)/\1\2/p" |
-			tr 'A-Y' 'a-y')
 		# Folgezettel gets new stamp
 		new_stamp=$(echo "$title_line" |
-			sed -nE "s/.*($fzregex)$stampregex/\1${now}/p" |
-			tr 'A-Y' 'B-Z')
-		if [ -z "$new_stamp" ]; then
-			echo "Error: $file is not the last Zettel" \
-				"in Folgezettel chain" >&2
-			exit $EX_INVALID_FZ_LINK
-		fi
+			sed -nE "s/.*($CATEGORY_REG)$STAMP_REG/\1${now}/p")
 		old_title=$(echo "$title_line" |
-			sed -nE "s/(.*)${fzregex}${stampregex}/\1/p" |
+			sed -nE "s/(.*)${CATEGORY_REG}${STAMP_REG}/\1/p" |
 			xargs)
 		# Update or add subtitle
 		printf "Sub-title: " >&2 && read -r subtitle
@@ -343,9 +323,6 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 		new_title="$old_title_base"
 		[ -n "$subtitle" ] && new_title="$old_title_base ($subtitle)"
 		zk_validate_title "$new_title"
-		# Original title & updated stamp [A-Y] -> [a-y]
-		upd_title=$(zk_template "$old_title" "$upd_stamp" | head -n1)
-		sed -i "1s/.*/${upd_title}/" "$MAINDIR/$file"
 
 		zk_template "$new_title" "$new_stamp" > "$MAINDIR/$now.md"
 		$VIEWER "$MAINDIR/$now.md"
@@ -357,6 +334,8 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 			exit $EX_FILE_EXISTS
 		fi
 		printf "Title: " >&2 && read -r title
+		printf "Sub-title: " >&2 && read -r subtitle
+		[ -n "$subtitle" ] && title="$title ($subtitle)"
 		zk_validate_title "$title"
 		cat "$CATEGORIES"
 		category_num=$(zk_prompt_category)
@@ -364,7 +343,7 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 			echo "Error: Category not found." >&2
 			exit $EX_CATEGORY_NOT_FOUND
 		fi
-		zk_template "$title" "A${category_num}${SEP}${now}" \
+		zk_template "$title" "${category_num}${SEP}${now}" \
 			> "$MAINDIR/$now.md"
 		zk_push_to_history "$now.md"
 		$VIEWER "$MAINDIR/$now.md"
