@@ -142,7 +142,7 @@ zk_update_links() {
 	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
 	trap 'rm -f "$tmp"' EXIT INT HUP TERM
 
-	if link_line=$(grep -nm1 -E "^[ ]{4}1.*${CATEGORY_REG}${STAMP_REG}" "$file"); then
+	if link_line=$(grep -nm1 -E "^[ ]{4}0.*${CATEGORY_REG}${STAMP_REG}" "$file"); then
 		line_no=${link_line%%:*}
 		# Copy everything before links start
 		head -n $(( line_no - 1 )) "$file" > "$tmp"
@@ -155,12 +155,12 @@ zk_update_links() {
 		;;
 		esac
 		# Add new link
-		printf '%s\n' "$links" "$link" | nl -w5 -s" " >> "$tmp"
+		printf '%s\n' "$links" "$link" | nl -w5 -s" " -v0 >> "$tmp"
 		mv "$tmp" "$file"
 	else
 		cat >> "$file" <<-EOF
 
-			    1 $link
+			    0 $link
 		EOF
 	fi
 }
