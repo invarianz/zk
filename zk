@@ -142,7 +142,7 @@ zk_update_links() {
 	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
 	trap 'rm -f "$tmp"' EXIT INT HUP TERM
 
-	if link_line=$(grep -nm1 -E "^[ ]{4}0.*${CATEGORY_REG}${STAMP_REG}" "$file"); then
+	if link_line=$(grep -nEm1 "^[ ]{4}0.*${CATEGORY_REG}${STAMP_REG}" "$file"); then
 		line_no=${link_line%%:*}
 		# Copy everything before links start
 		head -n $(( line_no - 1 )) "$file" > "$tmp"
