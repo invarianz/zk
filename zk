@@ -12,6 +12,7 @@ EX_FILE_NOT_FOUND=30
 EX_FILE_EXISTS=31
 EX_SELF_LINK=40
 EX_LINK_ALREADY_EXISTS=41
+EX_FZ_LINK_ALREADY_EXISTS=42
 EX_BOOKMARK_EXISTS=50
 
 if [ -z "$ZK" ]; then
@@ -79,13 +80,12 @@ zk_template() { # $1: title $2: full stamp
 		$1$(printf %${whitespace}s)$2
 		$( printf %${NWIDTH}s | tr " " "=" )
 
-
+	Content
 	EOF
 }
 
-
 zk_push_to_bookmarks() {
-	title=$(head -n1 "$MAINDIR/$1")
+	title=$(head -qn1 "$MAINDIR/$1")
 	bookmarks=$(cat "$BOOKMARKS" 2>/dev/null)
 	case "$bookmarks" in
 	*"$title"*)
@@ -93,8 +93,10 @@ zk_push_to_bookmarks() {
 		exit $EX_BOOKMARK_EXISTS
 	;;
 	*)
-		{ [ -n "$bookmarks" ] && printf "%s\n" "$bookmarks";
-			printf "%s\n" "$title"; } > "$BOOKMARKS"
+		{
+			[ -n "$bookmarks" ] && printf "%s\n" "$bookmarks";
+			printf "%s\n" "$title";
+		} > "$BOOKMARKS"
 	;;
 	esac
 }
@@ -113,10 +115,10 @@ zk_get_filename() { # View Zettel, last, oldest, newest, named (w or wo .md)
 		echo "${last_title##*"$SEP"}.md"
 	;;
 	o|oldest) # shellcheck disable=2012
-		ls "$MAINDIR" | head -n1
+		ls "$MAINDIR" | head -qn1
 	;;
 	n|newest) # shellcheck disable=2012
-		ls -r "$MAINDIR" | head -n1
+		ls -r "$MAINDIR" | head -qn1
 	;;
 	*)
 		if [ "$1" = - ]; then
@@ -138,16 +140,15 @@ zk_get_filename() { # View Zettel, last, oldest, newest, named (w or wo .md)
 zk_update_links() {
 	filename=$(zk_get_filename "$1") || exit $?
 	link=$(zk_trim_title "$2")
-	file="$MAINDIR/$filename"
 	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
 	trap 'rm -f "$tmp"' EXIT INT HUP TERM
-
-	if link_line=$(grep -nEm1 "^[ ]{4}0.*${CATEGORY_REG}${STAMP_REG}" "$file"); then
-		line_no=${link_line%%:*}
+	link_line_no=$(zk_get_link_line_no "0" "$filename")
+	if [ -n "$link_line_no" ]; then
 		# Copy everything before links start
-		head -n $(( line_no - 1 )) "$file" > "$tmp"
+		head -qn $(( link_line_no - 1 )) "$MAINDIR/$filename" > "$tmp"
 		# Extract links
-		links=$( tail -n +"$line_no" "$file" | cut -c$(( NPAD + 1 ))- )
+		links=$(tail -n +"$link_line_no" "$MAINDIR/$filename" |
+			cut -c$(( NPAD + 1 ))- )
 		case "$links" in
 		*"$link"*)
 			echo "Error: Link already exists." >&2
@@ -156,26 +157,64 @@ zk_update_links() {
 		esac
 		# Add new link
 		printf '%s\n' "$links" "$link" | nl -w5 -s" " -v0 >> "$tmp"
-		mv "$tmp" "$file"
-	else
-		cat >> "$file" <<-EOF
-
-			    0 $link
-		EOF
+		mv "$tmp" "$MAINDIR/$filename"
+	else # Do *not* add empty line if child-parent links already exist
+		child_link_line_no=$(zk_get_link_line_no ">" "$filename")
+		parent_link_line_no=$(zk_get_link_line_no "<" "$filename")
+		if [ -z "$child_link_line_no" ] && [ -z "$parent_link_line_no" ]; then
+			printf "\n" >> "$MAINDIR/$filename"
+		fi
+		printf "%s\n" "    0 $link" >> "$MAINDIR/$filename"
 	fi
+}
+
+zk_update_fz_links() { # $1: link_character >/<, $2: parent/child, $3: child/parent
+	filename=$(zk_get_filename "$2")
+	fz_link_line_no=$(zk_get_link_line_no "$1" "$filename")
+	if [ -n "$fz_link_line_no" ]; then
+		echo "Error: $filename is already \"$1\" linked to another Zettel" >&2
+		return $EX_FZ_LINK_ALREADY_EXISTS
+	fi
+	other_link_char=$([ "$1" = "<" ] && echo ">" || echo "<")
+	other_link_line_no=$(zk_get_link_line_no "$other_link_char" "$filename")
+	link_line_no=$(zk_get_link_line_no "0" "$filename")
+
+	fz_link=$(zk_trim_title "$3")
+	if [ -z "$link_line_no" ]; then
+		if [ -n "$other_link_line_no" ]; then
+			printf "%s\n" "    $1 $fz_link" >> "$MAINDIR/$filename"
+		else
+			printf "\n%s\n" "    $1 $fz_link" >> "$MAINDIR/$filename"
+		fi
+		return
+	fi
+	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
+	trap 'rm -f "$tmp"' EXIT INT HUP TERM
+	# Split off main part, add fz link, re-add links
+	{
+		head -qn $(( link_line_no - 1 )) "$MAINDIR/$filename";
+		printf "%s\n" "    $1 $fz_link";
+		tail -n +"$link_line_no" "$MAINDIR/$filename";
+	} >> "$tmp"
+	mv "$tmp" "$MAINDIR/$filename"
 }
 
 zk_grep_line() { # $1: file, $2: arg: 0, -1, -2 or uint
 	case "$2" in
 	0)  nl -w1 -s ") " "$1" | tail -n1 ;; # Last entry
-	-1) nl -w1 -s ") " "$1" | tail -n2 | head -n1 ;; # Second to last
-	-2) nl -w1 -s ") " "$1" | tail -n3 | head -n1 ;; # Third to last
+	-1) nl -w1 -s ") " "$1" | tail -n2 | head -qn1 ;; # Second to last
+	-2) nl -w1 -s ") " "$1" | tail -n3 | head -qn1 ;; # Third to last
 	''|*[!0-9]*)
 		echo "Error: argument must be positive int or 0, -1, -2" >&2
 		exit $EX_USAGE
 	;;
 	*) nl -w1 -s ") " "$1" | grep "$2) " ;; # Grep line no.
 	esac
+}
+
+zk_get_link_line_no() { # $1: link_character, $2 filename
+	link_line=$(grep -nEm1 "^[ ]{4}${1}.*${CATEGORY_REG}${STAMP_REG}" "$MAINDIR/$2")
+	echo "${link_line%%:*}"
 }
 
 zk_print_or_edit() { # $1: file, $2: arg: a, l, 0, -1, -2 or uint
@@ -212,19 +251,19 @@ zk_trim_title() { # Trim title allowing [1-9]) in front & 5 spaces right
 }
 
 zk_validate_title() { # $1: title
-		case "$1" in
-		*'|'*)
-			echo "Error: Title cannot contain '|'" >&2
-			exit $EX_TITLE_INVALID
-		;;
-		esac
-		if [ ${#1} -gt $NTITLE ]; then
-			echo "Error: Title must be <= $NTITLE characters" >&2
-			exit $EX_TITLE_TOO_LONG
-		elif [ -z "$1" ]; then
-			echo "Error: Title cannot be empty" >&2
-			exit $EX_TITLE_EMPTY
-		fi
+	case "$1" in
+	*'|'*)
+		echo "Error: Title cannot contain '|'" >&2
+		exit $EX_TITLE_INVALID
+	;;
+	esac
+	if [ ${#1} -gt $NTITLE ]; then
+		echo "Error: Title must be <= $NTITLE characters" >&2
+		exit $EX_TITLE_TOO_LONG
+	elif [ -z "$1" ]; then
+		echo "Error: Title cannot be empty" >&2
+		exit $EX_TITLE_EMPTY
+	fi
 }
 
 [ $# -eq 0 ] && set -- -eZ
@@ -289,7 +328,7 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 	l) # Link current zettel to named Zettel
 		current_title=$(tail -n1 "$HISTORY")
 		link_file=$(zk_get_filename "$OPTARG")
-		link_title=$(head -n1 "$link_file")
+		link_title=$(head -qn1 "$link_file")
 		if [ "$current_title" = "$link_title" ]; then
 			echo "Error: Won't link a file to itself" 1>&2
 			exit $EX_SELF_LINK
@@ -308,22 +347,30 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 			echo "Error: $now.md does already exist" >&2
 			exit $EX_FILE_EXISTS
 		fi
-		file=$(zk_get_filename "$OPTARG")
-		title_line=$(head -n1 "$MAINDIR/$file")
+		parent_file=$(zk_get_filename "$OPTARG")
+		parent_title_line=$(head -qn1 "$MAINDIR/$parent_file")
 		# Folgezettel gets new stamp
-		new_stamp=$(echo "$title_line" |
+		child_stamp=$(echo "$parent_title_line" |
 			sed -nE "s/.*($CATEGORY_REG)$STAMP_REG/\1${now}/p")
-		old_title=$(echo "$title_line" |
+		parent_title=$(echo "$parent_title_line" |
 			sed -nE "s/(.*)${CATEGORY_REG}${STAMP_REG}/\1/p" |
 			xargs)
 		# Update or add subtitle
 		printf "Sub-title: " >&2 && read -r subtitle
-		old_title_base=$(zk_strip_subtitle "$old_title")
-		new_title="$old_title_base"
-		[ -n "$subtitle" ] && new_title="$old_title_base ($subtitle)"
-		zk_validate_title "$new_title"
+		parent_title_base=$(zk_strip_subtitle "$parent_title")
+		child_title="$parent_title_base"
+		[ -n "$subtitle" ] && child_title="$parent_title_base ($subtitle)"
+		zk_validate_title "$child_title"
 
-		zk_template "$new_title" "$new_stamp" > "$MAINDIR/$now.md"
+		zk_template "$child_title" "$child_stamp" > "$MAINDIR/$now.md"
+		child_title_line=$(head -qn1 "$MAINDIR/$now.md")
+
+		if ! zk_update_fz_links ">" "$parent_title_line" "$child_title_line"; then
+			rm "$MAINDIR/$now.md" && exit
+		fi
+		if ! zk_update_fz_links "<" "$child_title_line" "$parent_title_line"; then
+			rm "$MAINDIR/$now.md" && exit
+		fi
 		$VIEWER "$MAINDIR/$now.md"
 	;;
 	Z) # Create & print/edit new Zettel
@@ -342,8 +389,7 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 			echo "Error: Category not found." >&2
 			exit $EX_CATEGORY_NOT_FOUND
 		fi
-		zk_template "$title" "${category_num}${SEP}${now}" \
-			> "$MAINDIR/$now.md"
+		zk_template "$title" "${category_num}${SEP}${now}" > "$MAINDIR/$now.md"
 		zk_push_to_history "$now.md"
 		$VIEWER "$MAINDIR/$now.md"
 	;;
