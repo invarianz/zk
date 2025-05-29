@@ -137,9 +137,27 @@ zk_get_filename() { # View Zettel, last, oldest, newest, named (w or wo .md)
 	esac
 }
 
+zk_get_title_from_title_line() { # $1: title_line
+	echo "$1" | sed -nE "s/(.*)${CATEGORY_REG}${STAMP_REG}/\1/p" | xargs
+}
+
+zk_get_stamp_from_title_line() { # $1: title_line
+	echo "$1" | sed -nE "s/.*(${CATEGORY_REG}${STAMP_REG})/\1/p"
+}
+
+zk_get_category_from_title_line() { # $1: title_line
+	echo "$1" | sed -nE "s/.*(${CATEGORY_REG})${STAMP_REG}/\1/p"
+}
+
+zk_trim_title_line() { # $1: title_line
+	# Trim title line allow [0-9] in front & 5 spaces right
+	echo "$1" | sed -nE "s/$PAD(${CATEGORY_REG}${STAMP_REG})/\1/p"
+}
+
+
 zk_update_links() {
 	filename=$(zk_get_filename "$1") || exit $?
-	link=$(zk_trim_title "$2")
+	link=$(zk_trim_title_line "$2")
 	tmp=$(mktemp) || exit $EX_TMP_NOT_CREATED
 	trap 'rm -f "$tmp"' EXIT INT HUP TERM
 	link_line_no=$(zk_get_link_line_no "0" "$filename")
@@ -179,7 +197,7 @@ zk_update_fz_links() { # $1: link_character >/<, $2: parent/child, $3: child/par
 	other_link_line_no=$(zk_get_link_line_no "$other_link_char" "$filename")
 	link_line_no=$(zk_get_link_line_no "0" "$filename")
 
-	fz_link=$(zk_trim_title "$3")
+	fz_link=$(zk_trim_title_line "$3")
 	if [ -z "$link_line_no" ]; then
 		if [ -n "$other_link_line_no" ]; then
 			printf "%s\n" "    $1 $fz_link" >> "$MAINDIR/$filename"
@@ -246,10 +264,6 @@ zk_strip_subtitle() { # Remove () at end of title line
 	echo "$1" | sed -E 's/ \(.*\)$//'
 }
 
-zk_trim_title() { # Trim title allowing [1-9]) in front & 5 spaces right
-	echo "$1" | sed -nE "s/$PAD(${CATEGORY_REG}${STAMP_REG})/\1/p"
-}
-
 zk_validate_title() { # $1: title
 	case "$1" in
 	*'|'*)
@@ -267,7 +281,7 @@ zk_validate_title() { # $1: title
 }
 
 [ $# -eq 0 ] && set -- -eZ
-while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
+while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 	case "$option" in
 	b) # Print/edit bookmarks file
 		zk_print_or_edit "$BOOKMARKS" "$OPTARG"
@@ -336,6 +350,23 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 		zk_update_links "$current_title" "$link_title"
 		zk_update_links "$link_title" "$current_title"
 	;;
+	r) # Rename zettel in main/ history and bookmarks
+		file=$(zk_get_filename "$OPTARG") || exit $?
+		printf "New Title: " >&2 && read -r new_title
+		printf "New Sub-title: " >&2 && read -r new_subtitle
+		[ -n "$new_subtitle" ] && new_title="$new_title ($new_subtitle)"
+		zk_validate_title "$new_title"
+		old_title_line=$(head -qn1 "$MAINDIR/$file")
+		old_stamp=$(zk_get_stamp_from_title_line "$old_title_line")
+		new_title_line=$(zk_template "$new_title" "$old_stamp" | head -qn1)
+		sed -i "s/$old_title_line/$new_title_line/" \
+			"$MAINDIR/$file" "$HISTORY" "$BOOKMARKS"
+
+		old_link=$(zk_trim_title_line "$old_title_line")
+		new_link=$(zk_trim_title_line "$new_title_line")
+		sed -i "s/\(.*\)$old_link/\1$new_link/" "$MAINDIR/"*
+		echo "Successfully renamed zettel and its references"
+	;;
 	v) # Print/edit Zettel
 		file=$(zk_get_filename "$OPTARG") || exit $?
 		zk_push_to_history "$file"
@@ -350,11 +381,8 @@ while getopts b:B:m:cef:h:H:i:l:v:z:Z option; do
 		parent_file=$(zk_get_filename "$OPTARG")
 		parent_title_line=$(head -qn1 "$MAINDIR/$parent_file")
 		# Folgezettel gets new stamp
-		child_stamp=$(echo "$parent_title_line" |
-			sed -nE "s/.*($CATEGORY_REG)$STAMP_REG/\1${now}/p")
-		parent_title=$(echo "$parent_title_line" |
-			sed -nE "s/(.*)${CATEGORY_REG}${STAMP_REG}/\1/p" |
-			xargs)
+		child_stamp="$(zk_get_category_from_title_line "$parent_title_line")${now}"
+		parent_title=$(zk_get_title_from_title_line "$parent_title_line")
 		# Update or add subtitle
 		printf "Sub-title: " >&2 && read -r subtitle
 		parent_title_base=$(zk_strip_subtitle "$parent_title")
