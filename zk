@@ -62,6 +62,7 @@ zk_usage() {
 	  -b N    View bookmarks (N: a, l, 0, -1, -2, or uint)
 	  -B n    View Zettel from bookmarks by index n (n: 0, -1, -2, or uint)
 	  -m F    Bookmark Zettel F (F: filename, timestamp, title line, n, o, 0, -1, -2)
+	  -f c    Open linked Zettel (c: n, p, 0 - 9)
 	  -h N    View history (N: a, l, 0, -1, -2, or uint)
 	  -H n    View Zettel from history by index N (N: 0, -1, -2, or uint)
 	  -i KEY  List Zettels: all | category (e.g. 100) | prefix (e.g. foo)
@@ -70,7 +71,6 @@ zk_usage() {
 	  -Z      Create new Zettel
 	  -c      View or add category
 	  -e      Edit mode (for -b, -B, -h, -H, -c, -v, -z, -Z)
-	  -f      (reserved)
 	EOF
 }
 
