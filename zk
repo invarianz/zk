@@ -177,8 +177,8 @@ zk_update_links() {
 		printf '%s\n' "$links" "$link" | nl -w5 -s" " -v0 >> "$tmp"
 		mv "$tmp" "$MAINDIR/$filename"
 	else # Do *not* add empty line if child-parent links already exist
-		child_link_line_no=$(zk_get_link_line_no ">" "$filename")
-		parent_link_line_no=$(zk_get_link_line_no "<" "$filename")
+		child_link_line_no=$(zk_get_link_line_no "n" "$filename")
+		parent_link_line_no=$(zk_get_link_line_no "p" "$filename")
 		if [ -z "$child_link_line_no" ] && [ -z "$parent_link_line_no" ]; then
 			printf "\n" >> "$MAINDIR/$filename"
 		fi
@@ -186,14 +186,14 @@ zk_update_links() {
 	fi
 }
 
-zk_update_fz_links() { # $1: link_character >/<, $2: parent/child, $3: child/parent
+zk_update_fz_links() { # $1: link_character n/p, $2: parent/child, $3: child/parent
 	filename=$(zk_get_filename "$2")
 	fz_link_line_no=$(zk_get_link_line_no "$1" "$filename")
 	if [ -n "$fz_link_line_no" ]; then
 		echo "Error: $filename is already \"$1\" linked to another Zettel" >&2
 		return $EX_FZ_LINK_ALREADY_EXISTS
 	fi
-	other_link_char=$([ "$1" = "<" ] && echo ">" || echo "<")
+	other_link_char=$([ "$1" = "p" ] && echo "n" || echo "p")
 	other_link_line_no=$(zk_get_link_line_no "$other_link_char" "$filename")
 	link_line_no=$(zk_get_link_line_no "0" "$filename")
 
@@ -228,6 +228,10 @@ zk_grep_line() { # $1: file, $2: arg: 0, -1, -2 or uint
 	;;
 	*) nl -w1 -s ") " "$1" | grep "$2) " ;; # Grep line no.
 	esac
+}
+
+zk_get_link_line() { # $1: link_character, $2: filename
+	grep -Em1 "^[ ]{4}${1}.*${CATEGORY_REG}${STAMP_REG}" "$MAINDIR/$2"
 }
 
 zk_get_link_line_no() { # $1: link_character, $2 filename
@@ -280,7 +284,7 @@ zk_validate_title() { # $1: title
 	fi
 }
 
-[ $# -eq 0 ] && set -- -eZ
+[ $# -eq 0 ] && set -- -H 0 # Default is show current zettel
 while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 	case "$option" in
 	b) # Print/edit bookmarks file
@@ -314,6 +318,13 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		VIEWER="${EDITOR:-vi}"
 	;;
 	f)
+		current_title=$(tail -n1 "$HISTORY")
+		file=$(zk_get_filename "$current_title")
+		link_line=$(zk_get_link_line "$OPTARG" "$file")
+		if [ -z "$link_file" ]; then
+			echo "Error: Link \"$OPTARG\" not found" >&2
+			exit $EX_FILE_NOT_FOUND
+		fi
 		echo "Not implemented"
 	;;
 	h) # Print/edit history file
@@ -340,9 +351,13 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		esac
 	;;
 	l) # Link current zettel to named Zettel
-		current_title=$(tail -n1 "$HISTORY")
-		link_file=$(zk_get_filename "$OPTARG")
-		link_title=$(head -qn1 "$link_file")
+		file=$(zk_get_filename "$OPTARG") || exit $?
+		current_title="$(head -qn1 "$MAINDIR/$file")"
+		printf '%s\n' "$current_title" >&2
+		printf 'Linking to: ' >&2 && read -r link_file_designator
+		link_file=$(zk_get_filename "$link_file_designator") || exit $?
+		link_title=$(head -qn1 "$MAINDIR/$link_file")
+		printf '%s\n' "$link_title" >&2
 		if [ "$current_title" = "$link_title" ]; then
 			echo "Error: Won't link a file to itself" 1>&2
 			exit $EX_SELF_LINK
@@ -361,11 +376,12 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		new_title_line=$(zk_template "$new_title" "$old_stamp" | head -qn1)
 		sed -i "s/$old_title_line/$new_title_line/" \
 			"$MAINDIR/$file" "$HISTORY" "$BOOKMARKS"
-
 		old_link=$(zk_trim_title_line "$old_title_line")
 		new_link=$(zk_trim_title_line "$new_title_line")
 		sed -i "s/\(.*\)$old_link/\1$new_link/" "$MAINDIR/"*
 		echo "Successfully renamed zettel and its references"
+		zk_push_to_history "$file"
+		$VIEWER "$MAINDIR/$file"
 	;;
 	v) # Print/edit Zettel
 		file=$(zk_get_filename "$OPTARG") || exit $?
@@ -393,10 +409,10 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		zk_template "$child_title" "$child_stamp" > "$MAINDIR/$now.md"
 		child_title_line=$(head -qn1 "$MAINDIR/$now.md")
 
-		if ! zk_update_fz_links ">" "$parent_title_line" "$child_title_line"; then
+		if ! zk_update_fz_links "n" "$parent_title_line" "$child_title_line"; then
 			rm "$MAINDIR/$now.md" && exit
 		fi
-		if ! zk_update_fz_links "<" "$child_title_line" "$parent_title_line"; then
+		if ! zk_update_fz_links "p" "$child_title_line" "$parent_title_line"; then
 			rm "$MAINDIR/$now.md" && exit
 		fi
 		$VIEWER "$MAINDIR/$now.md"
