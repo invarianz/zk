@@ -318,14 +318,16 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		VIEWER="${EDITOR:-vi}"
 	;;
 	f)
-		current_title=$(tail -n1 "$HISTORY")
-		file=$(zk_get_filename "$current_title")
+		current_title_line=$(tail -n1 "$HISTORY")
+		file=$(zk_get_filename "$current_title_line")
 		link_line=$(zk_get_link_line "$OPTARG" "$file")
-		if [ -z "$link_file" ]; then
+		if [ -z "$link_line" ]; then
 			echo "Error: Link \"$OPTARG\" not found" >&2
 			exit $EX_FILE_NOT_FOUND
 		fi
-		echo "Not implemented"
+		link_file=$(zk_get_filename "$link_line")
+		zk_push_to_history "$link_file"
+		$VIEWER "$MAINDIR/$link_file"
 	;;
 	h) # Print/edit history file
 		zk_print_or_edit "$HISTORY" "$OPTARG"
