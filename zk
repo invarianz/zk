@@ -56,21 +56,21 @@ command -v mdcat >/dev/null && VIEWER="mdcat --columns=$NWIDTH"
 
 zk_usage() {
 	cat <<-EOF
-	Usage: zk [-bN] [-B N] [-m N] [-hN] [-H N] [-i KEY] [-v ARG] [-z ARG] [-Z] [-c] [-e] [-f]
+	Usage: zk [-b N] [-B n] [-m F] [-h N] [-H n] [-i KEY] [-v F] [-z F] [-Z] [-c] [-e] [-f]
 
 	Options:
-	  -bN       View bookmarks (N: a, l, 0, -1, -2, or uint)
-	  -B N      View Zettel from bookmarks by index N (N: 0, -1, -2, or uint)
-	  -m N      Bookmark Zettel (by title, stamp, or history index)
-	  -hN       View history (N: a, l, 0, -1, -2, or uint)
-	  -H N      View Zettel from history by index N (N: 0, -1, -2, or uint)
-	  -i KEY    List Zettels: all | category (e.g. 100) | prefix (e.g. foo)
-	  -v ARG    View Zettel by name, title, or special (n, o, 0, -1, -2 or uint)
-	  -z ARG    Create Folgezettel from existing Zettel (by name, index, etc.)
-	  -Z        Create new Zettel
-	  -c        View or add category
-	  -e        Edit mode (for -b, -B, -h, -H, -c, -v, -z, -Z)
-	  -f        (reserved)
+	  -b N    View bookmarks (N: a, l, 0, -1, -2, or uint)
+	  -B n    View Zettel from bookmarks by index n (n: 0, -1, -2, or uint)
+	  -m F    Bookmark Zettel F (F: filename, timestamp, title line, n, o, 0, -1, -2)
+	  -h N    View history (N: a, l, 0, -1, -2, or uint)
+	  -H n    View Zettel from history by index N (N: 0, -1, -2, or uint)
+	  -i KEY  List Zettels: all | category (e.g. 100) | prefix (e.g. foo)
+	  -v F    View Zettel F (F: filename, timestamp, title line, n, o, 0, -1, -2)
+	  -z F    Create Folgezettel from F (F: filename, timestamp, title line, n, o, 0, -1, -2)
+	  -Z      Create new Zettel
+	  -c      View or add category
+	  -e      Edit mode (for -b, -B, -h, -H, -c, -v, -z, -Z)
+	  -f      (reserved)
 	EOF
 }
 
@@ -134,6 +134,19 @@ zk_get_filename() { # View Zettel, last, oldest, newest, named (w or wo .md)
 		echo "Error: File not found." >&2
 		return $EX_FILE_NOT_FOUND
 	;;
+	esac
+}
+
+zk_grep_line() { # $1: file, $2: arg: 0, -1, -2 or uint
+	case "$2" in
+	0)  nl -w1 -s ") " "$1" | tail -n1 ;; # Last entry
+	-1) nl -w1 -s ") " "$1" | tail -n2 | head -qn1 ;; # Second to last
+	-2) nl -w1 -s ") " "$1" | tail -n3 | head -qn1 ;; # Third to last
+	''|*[!0-9]*)
+		echo "Error: argument must be positive int or 0, -1, -2" >&2
+		exit $EX_USAGE
+	;;
+	*) nl -w1 -s ") " "$1" | grep "$2) " ;; # Grep line no.
 	esac
 }
 
@@ -217,19 +230,6 @@ zk_update_fz_links() { # $1: link_character n/p, $2: parent/child, $3: child/par
 	mv "$tmp" "$MAINDIR/$filename"
 }
 
-zk_grep_line() { # $1: file, $2: arg: 0, -1, -2 or uint
-	case "$2" in
-	0)  nl -w1 -s ") " "$1" | tail -n1 ;; # Last entry
-	-1) nl -w1 -s ") " "$1" | tail -n2 | head -qn1 ;; # Second to last
-	-2) nl -w1 -s ") " "$1" | tail -n3 | head -qn1 ;; # Third to last
-	''|*[!0-9]*)
-		echo "Error: argument must be positive int or 0, -1, -2" >&2
-		exit $EX_USAGE
-	;;
-	*) nl -w1 -s ") " "$1" | grep "$2) " ;; # Grep line no.
-	esac
-}
-
 zk_get_link_line() { # $1: link_character, $2: filename
 	grep -Em1 "^[ ]{4}${1}.*${CATEGORY_REG}${STAMP_REG}" "$MAINDIR/$2"
 }
@@ -284,13 +284,13 @@ zk_validate_title() { # $1: title
 	fi
 }
 
-[ $# -eq 0 ] && set -- -H 0 # Default is show current zettel
+[ $# -eq 0 ] && set -- -H 0 # Default is show current Zettel
 while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 	case "$option" in
 	b) # Print/edit bookmarks file
 		zk_print_or_edit "$BOOKMARKS" "$OPTARG"
 	;;
-	B) # Print/edit Zett2l from bookmarks file
+	B) # Print/edit Zettel from bookmarks file
 		file=$(zk_grep_line "$BOOKMARKS" "$OPTARG" |
 			zk_get_filename - ) || exit $?
 		zk_push_to_history "$file"
@@ -350,7 +350,7 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		;;
 		esac
 	;;
-	l) # Link current zettel to named Zettel
+	l) # Link Zettel to Zettel
 		file=$(zk_get_filename "$OPTARG") || exit $?
 		current_title="$(head -qn1 "$MAINDIR/$file")"
 		printf '%s\n' "$current_title" >&2
@@ -365,7 +365,7 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		zk_update_links "$current_title" "$link_title"
 		zk_update_links "$link_title" "$current_title"
 	;;
-	r) # Rename zettel in main/ history and bookmarks
+	r) # Rename Zettel in main/ history and bookmarks
 		file=$(zk_get_filename "$OPTARG") || exit $?
 		printf "New Title: " >&2 && read -r new_title
 		printf "New Sub-title: " >&2 && read -r new_subtitle
@@ -379,7 +379,7 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		old_link=$(zk_trim_title_line "$old_title_line")
 		new_link=$(zk_trim_title_line "$new_title_line")
 		sed -i "s/\(.*\)$old_link/\1$new_link/" "$MAINDIR/"*
-		echo "Successfully renamed zettel and its references"
+		echo "Successfully renamed Zettel and its references"
 		zk_push_to_history "$file"
 		$VIEWER "$MAINDIR/$file"
 	;;
@@ -396,11 +396,13 @@ while getopts b:B:m:cef:h:H:i:l:r:v:z:Z option; do
 		fi
 		parent_file=$(zk_get_filename "$OPTARG")
 		parent_title_line=$(head -qn1 "$MAINDIR/$parent_file")
+		printf '%s\n' "Create Folgezettel to:"
+		printf '%s\n' "$parent_title_line"
 		# Folgezettel gets new stamp
 		child_stamp="$(zk_get_category_from_title_line "$parent_title_line")${now}"
 		parent_title=$(zk_get_title_from_title_line "$parent_title_line")
 		# Update or add subtitle
-		printf "Sub-title: " >&2 && read -r subtitle
+		printf "New sub-title: " >&2 && read -r subtitle
 		parent_title_base=$(zk_strip_subtitle "$parent_title")
 		child_title="$parent_title_base"
 		[ -n "$subtitle" ] && child_title="$parent_title_base ($subtitle)"
